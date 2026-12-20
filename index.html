@@ -1,14 +1,6 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<!-- Local client-side parsers for .docx and .pdf (zero server uploads) -->
-<script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.13.1/mammoth.browser.min.js"></script>
-<script type="module">
-  import * as pdfjsLib from 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/build/pdf.mjs';
-  pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/build/pdf.worker.mjs';
-  window.pdfjsLib = pdfjsLib;
-</script>
-
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#F7F5F0" />
@@ -835,6 +827,13 @@
       .resume-sheet { border: none; box-shadow: none; padding: 0; }
     }
   </style>
+  <!-- Local client-side parsers for .docx and .pdf (zero server uploads) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.13.1/mammoth.browser.min.js"></script>
+  <script type="module">
+    import * as pdfjsLib from 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/build/pdf.mjs';
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/build/pdf.worker.mjs';
+    window.pdfjsLib = pdfjsLib;
+  </script>
 </head>
 <body>
 
@@ -1008,6 +1007,9 @@
             <p style="margin:2px 0 0; font-size:0.86rem; color:var(--text-subtle);">Tap any line below to edit directly. Auto-saved locally.</p>
           </div>
           <div class="toolbar-group">
+            <input id="resume-file-input" type="file" accept=".txt,.md,.json,.docx,.pdf" style="display:none;" onchange="handleResumeUpload(event)" />
+            <button class="btn btn-ghost btn-sm" onclick="document.getElementById('resume-file-input').click()">Upload Resume</button>
+            <button class="btn btn-ghost btn-sm" onclick="exportResumeJSON()">Save Backup</button>
             <button class="btn btn-ghost btn-sm" onclick="resetSample()">Reset Sample</button>
             <button class="btn btn-primary btn-sm" onclick="copyResumeText()">Copy Text</button>
           </div>
@@ -1241,7 +1243,96 @@
       state = undoSnapshot;
       undoSnapshot = null;
       persist();
+      function exportResumeJSON() {
+      const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'hitsend-resume-backup.json';
+      a.click();
+      URL.revokeObjectURL(a.href);
+      showToast('Backup saved (.json)');
+    }
+
+    function applyImportedText(rawText, fileName) {
+      const lines = rawText
+        .split(/\r?\n/)
+        .map(l => l.replace(/^[•\-\*]\s*/, '').trim())
+        .filter(Boolean);
+      if (!lines.length) {
+        showToast('No readable text found');
+        return;
+      }
+      undoSnapshot = JSON.parse(JSON.stringify(state));
+      state.summary = lines.slice(0, 3).join(' ');
+      state.bullets = lines.slice(3, 18);
+      if (!state.bullets.length) state.bullets = [lines[0]];
+      persist();
       renderResume();
+      showToast(`Imported ${fileName}`, true);
+    }
+
+    async function handleResumeUpload(event) {
+      const file = event.target.files?.[0];
+      event.target.value = '';
+      if (!file) return;
+
+      const ext = file.name.split('.').pop().toLowerCase();
+
+      try {
+        if (ext === 'json') {
+          const parsed = JSON.parse(await file.text());
+          if (parsed.name && Array.isArray(parsed.bullets)) {
+            undoSnapshot = JSON.parse(JSON.stringify(state));
+            state = parsed;
+            persist();
+            renderResume();
+            showToast('Backup restored', true);
+          } else {
+            showToast('Invalid HitSend JSON backup');
+          }
+          return;
+        }
+
+        if (ext === 'txt' || ext === 'md') {
+          applyImportedText(await file.text(), file.name);
+          return;
+        }
+
+        if (ext === 'docx') {
+          if (!window.mammoth) {
+            showToast('Word parser still loading—try again in a moment');
+            return;
+          }
+          const arrayBuffer = await file.arrayBuffer();
+          const result = await window.mammoth.extractRawText({ arrayBuffer });
+          applyImportedText(result.value, file.name);
+          return;
+        }
+
+        if (ext === 'pdf') {
+          if (!window.pdfjsLib) {
+            showToast('PDF parser still loading—try again in a moment');
+            return;
+          }
+          const arrayBuffer = await file.arrayBuffer();
+          const pdf = await window.pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+          let fullText = '';
+          for (let i = 1; i <= pdf.numPages; i++) {
+            const page = await pdf.getPage(i);
+            const content = await page.getTextContent();
+            fullText += content.items.map(item => item.str).join(' ') + '\n';
+          }
+          applyImportedText(fullText, file.name);
+          return;
+        }
+
+        showToast('Unsupported file type');
+      } catch (err) {
+        showToast('Could not read file—try .txt or .md');
+      }
+    }
+
+    renderResume();
       showToast('Undone');
     }
 
